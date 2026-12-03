@@ -1,6 +1,7 @@
 // FFT ocean (Tessendorf). Two simulations (day A, day B) share every buffer, sim index = workgroup_id.y / instance_index.
 override N: u32 = 256u;
 override LOGN: u32 = 8u;
+override WG: u32 = 256u; // threads per workgroup, min(N, 256); each thread handles N / WG elements
 
 struct Sim { time: f32, size: f32, pad0: f32, pad1: f32 }
 @group(0) @binding(0) var<uniform> sim: Sim;
@@ -8,27 +9,30 @@ struct Sim { time: f32, size: f32, pad0: f32, pad1: f32 }
 @group(0) @binding(2) var<storage, read_write> rows: array<vec4f>;  // after row IFFT
 @group(0) @binding(3) var<storage, read_write> disp: array<vec4f>;  // (height, dx, dz, 0)
 
-var<workgroup> buf: array<vec4f, 512>; // ping-pong, 2 * N, N <= 256
+var<workgroup> buf: array<vec4f, 1024>; // ping-pong 2 * N for N <= 512, exactly the 16 KiB default limit
 
 const PI = 3.14159265;
 
 fn cmul(a: vec2f, b: vec2f) -> vec2f { return vec2f(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
 
-// Radix-2 inverse FFT of one row held in buf[0..N), loaded in bit-reversed order. One thread per element.
+// Radix 2 decimation in time inverse FFT of one line held in buf[0..N), loaded in bit reversed order.
 // Returns the offset (0 or N) where the result lives. Each vec4 carries two complex signals.
-fn ifft(i: u32) -> u32 {
+fn ifft(t: u32) -> u32 {
   var src = 0u;
   for (var s = 0u; s < LOGN; s++) {
     workgroupBarrier();
     let half = 1u << s;
-    let pos = i & (2u * half - 1u);
-    let p = pos & (half - 1u);
-    let e = buf[src + i - pos + p];
-    let o = buf[src + i - pos + p + half];
-    let a = PI * f32(p) / f32(half);
-    let w = vec2f(cos(a), sin(a));
-    let t = vec4f(cmul(o.xy, w), cmul(o.zw, w));
-    buf[N - src + i] = select(e + t, e - t, pos >= half);
+    for (var m = 0u; m < N / WG; m++) {
+      let i = t + m * WG;
+      let pos = i & (2u * half - 1u);
+      let p = pos & (half - 1u);
+      let e = buf[src + i - pos + p];
+      let o = buf[src + i - pos + p + half];
+      let a = PI * f32(p) / f32(half);
+      let w = vec2f(cos(a), sin(a));
+      let tw = vec4f(cmul(o.xy, w), cmul(o.zw, w));
+      buf[N - src + i] = select(e + tw, e - tw, pos >= half);
+    }
     src = N - src;
   }
   workgroupBarrier();
@@ -40,37 +44,49 @@ fn kval(i: u32) -> f32 { return 2.0 * PI * (f32(i) - select(0.0, f32(N), i >= N 
 fn bitrev(i: u32) -> u32 { return reverseBits(i) >> (32u - LOGN); }
 
 // Pass 1: evolve the spectrum to time t, pack (h + i Dx, Dz) and IFFT along x.
-@compute @workgroup_size(N)
+@compute @workgroup_size(WG)
 fn rowPass(@builtin(local_invocation_id) l: vec3u, @builtin(workgroup_id) g: vec3u) {
   let row = g.x;
-  let col = bitrev(l.x);
   let base = g.y * N * N;
-  let kx = kval(col);
   let kz = kval(row);
-  let k = length(vec2f(kx, kz));
-  var c = vec4f(0.0);
-  if (k > 0.0) {
-    let ph = sqrt(9.81 * k) * sim.time; // deep water dispersion
-    let e = vec2f(cos(ph), -sin(ph));   // e^{-iωt}: energy travels along +k
-    let v = h0[base + row * N + col];
-    let h = cmul(v.xy, e) + cmul(v.zw, vec2f(e.x, -e.y));
-    // Choppy displacement D = i k/|k| h. Real fields h and Dx share one complex FFT as h + i Dx.
-    c = vec4f(h * (1.0 - kx / k), vec2f(-h.y, h.x) * (kz / k));
+  for (var m = 0u; m < N / WG; m++) {
+    let i = l.x + m * WG;
+    let col = bitrev(i);
+    let kx = kval(col);
+    let k = length(vec2f(kx, kz));
+    var c = vec4f(0.0);
+    if (k > 0.0) {
+      let ph = sqrt(9.81 * k) * sim.time; // deep water dispersion
+      let e = vec2f(cos(ph), -sin(ph));   // e^{-iωt}: energy travels along +k
+      let v = h0[base + row * N + col];
+      let h = cmul(v.xy, e) + cmul(v.zw, vec2f(e.x, -e.y));
+      // Choppy displacement D = i k/|k| h. Real fields h and Dx share one complex FFT as h + i Dx.
+      c = vec4f(h * (1.0 - kx / k), vec2f(-h.y, h.x) * (kz / k));
+    }
+    buf[i] = c;
   }
-  buf[l.x] = c;
   let o = ifft(l.x);
-  rows[base + row * N + l.x] = buf[o + l.x];
+  for (var m = 0u; m < N / WG; m++) {
+    let i = l.x + m * WG;
+    rows[base + row * N + i] = buf[o + i];
+  }
 }
 
 // Pass 2: IFFT along z, write the real displacement field.
-@compute @workgroup_size(N)
+@compute @workgroup_size(WG)
 fn colPass(@builtin(local_invocation_id) l: vec3u, @builtin(workgroup_id) g: vec3u) {
   let col = g.x;
   let base = g.y * N * N;
-  buf[l.x] = rows[base + bitrev(l.x) * N + col];
+  for (var m = 0u; m < N / WG; m++) {
+    let i = l.x + m * WG;
+    buf[i] = rows[base + bitrev(i) * N + col];
+  }
   let o = ifft(l.x);
-  let c = buf[o + l.x];
-  disp[base + l.x * N + col] = vec4f(c.x, c.y, c.z, 0.0);
+  for (var m = 0u; m < N / WG; m++) {
+    let i = l.x + m * WG;
+    let c = buf[o + i];
+    disp[base + i * N + col] = vec4f(c.x, c.y, c.z, 0.0);
+  }
 }
 
 // Rendering

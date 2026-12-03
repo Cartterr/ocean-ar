@@ -15,6 +15,9 @@
     .small { font-size: 12px; opacity: .75 }
     button { margin-top: 12px; font: inherit; padding: 8px 16px; border: 0; border-radius: 8px; background: #2d8cff; color: #fff }
     button[hidden] { display: none }
+    button:disabled { opacity: .5 }
+    #benchout { max-height: 40vh; overflow: auto; white-space: pre-wrap; margin: 8px 0 0 }
+    #benchout:empty { display: none }
   </style>
 </head>
 <body>
@@ -25,8 +28,11 @@
     <label><span class="a">A</span> <span id="tA"></span><input id="sA" type="range" min="0" value="0"></label>
     <label><input id="cmp" type="checkbox" checked> Compare with <span class="b">B</span> <span id="tB"></span><input id="sB" type="range" min="0" value="0"></label>
     <label>Vertical exaggeration <span id="tE"></span><input id="sE" type="range" min="1" max="30" value="10"></label>
-    <div class="small"><span id="info"></span> <span id="fps"></span></div>
-    <button id="ar" hidden>Enter AR</button>
+    <label>FFT grid <select id="grid"><option>64</option><option>128</option><option>256</option><option>512</option></select></label>
+    <div class="small" id="info"></div>
+    <div class="small" id="fps"></div>
+    <button id="ar" hidden>Enter AR</button> <button id="benchbtn">Benchmark</button>
+    <pre id="benchout" class="small"></pre>
     <div class="small">Forecast data by Open-Meteo.com (ECMWF WAM), CC BY 4.0</div>
   </div>
   <script type="module" src="/src/main.js"></script>

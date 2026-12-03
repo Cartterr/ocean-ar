@@ -3,7 +3,8 @@ import { createOcean } from './ocean.js'
 const $ = (id) => document.getElementById(id)
 const q = new URLSearchParams(location.search)
 const lat = +(q.get('lat') ?? -33.05), lon = +(q.get('lon') ?? -71.75) // offshore Valparaíso
-const N = [64, 128, 256].find((x) => x === +q.get('n')) ?? (matchMedia('(pointer: coarse)').matches ? 128 : 256)
+const GRIDS = [64, 128, 256, 512]
+let N = GRIDS.find((x) => x === +q.get('n')) ?? (matchMedia('(pointer: coarse)').matches ? 128 : 256)
 const SIZE = 1000   // simulated patch, metres
 const WIDTH = 0.5   // shown patch width, metres (tabletop scale in AR)
 const COMPASS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
@@ -30,9 +31,24 @@ try {
   $('place').textContent = `${e.message}. Showing a default sea.`
 }
 
-let ocean
+let ocean = null
+const gpuTimes = [], frameTimes = []
+async function setGrid(n) {
+  const old = ocean
+  ocean = null
+  old?.destroy()
+  N = n
+  ocean = await createOcean($('gpu'), n, SIZE)
+  ocean.onGpuTime = (ms) => push(gpuTimes, ms)
+  $('sA').oninput?.(); $('sB').oninput?.()
+  $('grid').value = n
+  $('info').textContent = `${n}×${n} FFT per sea, ${SIZE} m patch shown ${WIDTH * 100} cm wide. Left is A, right is B.`
+  q.set('n', n); history.replaceState(null, '', `?${q}`)
+}
+const push = (a, v) => { a.push(v); if (a.length > 4000) a.shift() }
+$('grid').onchange = () => setGrid(+$('grid').value)
 try {
-  ocean = await createOcean($('gpu'), N, SIZE)
+  await setGrid(N)
 } catch (e) {
   $('info').textContent = e.message
   throw e
@@ -43,12 +59,11 @@ for (const [s, slot, start] of [['sA', 0, now], ['sB', 1, Math.min(now + 24, hou
   const el = $(s)
   el.max = hours.length - 1
   el.value = start
-  el.oninput = () => { ocean.setSea(slot, hours[el.value]); $(s.replace('s', 't')).textContent = label(hours[el.value]) }
+  el.oninput = () => { ocean?.setSea(slot, hours[el.value]); $(s.replace('s', 't')).textContent = label(hours[el.value]) }
   el.oninput()
 }
 $('sE').oninput = () => { $('tE').textContent = `×${$('sE').value}` }
 $('sE').oninput()
-$('info').textContent = `${N}×${N} FFT per sea, ${SIZE} m patch shown ${WIDTH * 100} cm wide. Left is A, right is B.`
 
 // Desktop orbit camera
 let yaw = 0.5, pitch = 0.75, dist = 1.2
@@ -74,24 +89,30 @@ function lookAt(eye) { // towards the origin, y up
 
 const params = () => ({ scale: WIDTH / SIZE, exag: +$('sE').value, choppy: 1, count: $('cmp').checked ? 2 : 1 })
 
-let frames = 0, last = performance.now(), xr = null
-function fps(t) {
-  frames++
-  if (t - last < 1000) return
-  $('fps').textContent = `${Math.round(frames * 1000 / (t - last))} fps`
-  frames = 0; last = t
+// Frame timing. frame = interval between animation frames (capped by the display refresh),
+// GPU = timestamp queries around the compute pass and each render pass, when the browser exposes them.
+let xr = null, lastT = 0, shown = 0, views = 1, benching = false
+const median = (a, p = 0.5) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))] ?? NaN }
+function tick(t) {
+  if (lastT) push(frameTimes, t - lastT)
+  lastT = t
+  if (t - shown < 500) return
+  shown = t
+  const f = median(frameTimes.slice(-60)), g = median(gpuTimes.slice(-60))
+  $('fps').textContent = `Frame ${f.toFixed(2)} ms (${Math.round(1000 / f)} fps), GPU ${ocean?.timing ? `${g.toFixed(2)} ms` : 'timing not available'}`
 }
 
 function loop(t) {
   if (xr) return
   requestAnimationFrame(loop)
+  if (!ocean) return
   const c = ocean.canvas, dpr = Math.min(devicePixelRatio, 2)
   const w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr)
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
   const eye = [dist * Math.cos(pitch) * Math.sin(yaw), dist * Math.sin(pitch), dist * Math.cos(pitch) * Math.cos(yaw)]
   ocean.step(t / 1000)
   ocean.render({ proj: perspective(0.8, w / h, 0.01, 50), view: lookAt(eye), model: I, eye, clear: [0.043, 0.086, 0.133, 1], ...params() })
-  fps(t)
+  tick(t)
 }
 requestAnimationFrame(loop)
 
@@ -131,11 +152,12 @@ async function startAR() {
 
   xr = session
   $('ar').textContent = 'Exit AR'
-  session.addEventListener('end', () => { xr = null; $('ar').textContent = 'Enter AR'; requestAnimationFrame(loop) })
+  session.addEventListener('end', () => { xr = null; lastT = 0; $('ar').textContent = 'Enter AR'; requestAnimationFrame(loop) })
+  if (q.has('bench')) bench()
   session.requestAnimationFrame(function frame(t, f) {
     session.requestAnimationFrame(frame)
     const pose = f.getViewerPose(local)
-    if (!pose) return
+    if (!pose || !ocean) return
     const hit = !placed && f.getHitTestResults(hits)[0]?.getPose(local)
     if (hit) model = hit.transform.matrix
     ocean.step(t / 1000)
@@ -152,6 +174,44 @@ async function startAR() {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
-    fps(t)
+    views = pose.views.length
+    tick(t)
   })
 }
+
+// Benchmark. Runs every grid size for BENCH_MS after a warm up, then prints one JSON line to the console
+// (prefixed OCEAN_AR_BENCH), shows it on the page and keeps it in window.oceanBench.
+const BENCH_MS = +(q.get('benchms') ?? 10000)
+async function bench() {
+  if (benching) return
+  benching = true
+  $('benchbtn').disabled = true
+  const start = N, results = []
+  const stats = (a) => ({ median: +median(a).toFixed(3), p95: +median(a, 0.95).toFixed(3), samples: a.length })
+  for (const n of GRIDS) {
+    $('benchout').textContent = `Benchmark running, ${n}×${n}`
+    await setGrid(n)
+    await new Promise((r) => setTimeout(r, 1500)) // warm up, pipelines compiled
+    frameTimes.length = 0; gpuTimes.length = 0
+    await new Promise((r) => setTimeout(r, BENCH_MS))
+    results.push({ n, frame_ms: stats(frameTimes), gpu_ms: ocean.timing ? stats(gpuTimes) : null })
+  }
+  const c = $('gpu')
+  const out = {
+    app: 'ocean-ar', url: location.href, date: new Date().toISOString(), mode: xr ? 'immersive-ar' : 'page',
+    userAgent: navigator.userAgent,
+    gpu: { vendor: ocean.info?.vendor, architecture: ocean.info?.architecture, device: ocean.info?.device, description: ocean.info?.description },
+    timestampQuery: ocean.timing, render: { width: c.width, height: c.height, views: xr ? views : 1, seas: params().count },
+    seconds_per_size: BENCH_MS / 1000,
+    notes: 'frame_ms is the animation frame interval, capped by the display refresh. gpu_ms sums timestamp queries around the FFT compute pass and every render pass of the frame (browsers may round timestamps for privacy).',
+    results,
+  }
+  window.oceanBench = out
+  console.log('OCEAN_AR_BENCH ' + JSON.stringify(out))
+  $('benchout').textContent = JSON.stringify(out, null, 1)
+  await setGrid(start)
+  $('benchbtn').disabled = false
+  benching = false
+}
+$('benchbtn').onclick = bench
+if (q.has('bench') && !xr) bench()
