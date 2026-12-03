@@ -10,7 +10,7 @@ export function jonswap(w, hs, tp, gamma = 3.3) {
   return hs * hs * wp ** 4 * w ** -5 * Math.exp(-1.25 * (wp / w) ** 4) * gamma ** r
 }
 
-// Keep the energetic band only (ω < 3 ωp). The tail holds about 2% of the energy but most of the slope,
+// Keep the energetic band only (ω < 3 ωp). The tail holds about 1% of the energy but most of the slope,
 // which turns into noise once heights are exaggerated for a tabletop view.
 const CUT = 3
 

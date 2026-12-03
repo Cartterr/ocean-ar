@@ -11,10 +11,10 @@ Wave height, peak period and direction come from the free Open-Meteo Marine API 
 ## How it works
 
 1. **Forecast.** The app asks Open-Meteo for hourly significant wave height Hs, peak period Tp and mean wave direction at the chosen point. No key is needed.
-2. **Spectrum.** For each forecast hour it builds a directional JONSWAP spectrum (γ = 3.3) with cos²ˢ spreading (s = 10) around the direction the waves travel to. It samples that spectrum on a 256 × 256 wavenumber grid over a 1 km patch and draws Gaussian amplitudes with a fixed seed, so both days share the same random phases and only the sea state differs. The amplitudes are rescaled so 4√m₀ of the patch equals the forecast Hs exactly. Frequencies above 3 ωp are left out because they hold about 2% of the energy but turn into noise once heights are exaggerated for a tabletop view. This lives in [src/spectrum.js](src/spectrum.js).
+2. **Spectrum.** For each forecast hour it builds a directional JONSWAP spectrum (γ = 3.3) with cos²ˢ spreading (s = 10) around the direction the waves travel to. It samples that spectrum on a 256 × 256 wavenumber grid over a 1 km patch and draws Gaussian amplitudes with a fixed seed, so both days share the same random phases and only the sea state differs. The amplitudes are rescaled so 4√m₀ of the patch equals the forecast Hs exactly. Frequencies above 3 ωp are left out because they hold about 1% of the energy but turn into noise once heights are exaggerated for a tabletop view. This lives in [src/spectrum.js](src/spectrum.js).
 3. **Simulation.** Every frame two WebGPU compute passes evolve the spectrum with deep water dispersion ω = √(gk) and run an inverse FFT, first along rows and then along columns. Each pass is a radix 2 Cooley Tukey transform with bit reversed loads, one workgroup per line, working in shared memory. Height and the horizontal choppy displacement are packed into complex pairs so one FFT gives height, x and z displacement together. Both seas (A and B) run in the same dispatch. See [src/ocean.wgsl](src/ocean.wgsl).
 4. **Rendering.** A grid mesh reads the displacement buffer in the vertex shader, gets normals from central differences of the periodic field and marks folding crests with the Jacobian for foam. Shading uses Fresnel sky reflection, a sun highlight and a lighter tint on crests.
-5. **AR.** When the browser supports `immersive-ar`, an Enter AR button appears. Hit testing finds a surface and a tap fixes the ocean there. The page panel stays usable in AR through the DOM overlay. WebGPU draws each XR view into a canvas and a tiny WebGL pass copies it into the XR layer, which works on any phone that has both WebGPU and WebXR today. When Chrome ships the WebXR WebGPU binding by default the copy can go.
+5. **AR.** When the browser supports `immersive-ar`, an Enter AR button appears. Hit testing finds a surface and a tap fixes the ocean there. The page panel stays usable in AR through the DOM overlay. WebGPU draws each XR view into a canvas and a tiny WebGL pass copies it into the XR layer, which needs only WebGPU and WebXR, both shipping in Android Chrome today. The AR path has not yet been tried on a phone, so treat it as experimental. When Chrome ships the WebXR WebGPU binding by default the copy can go.
 
 The 1 km patch is shown 50 cm wide, so real swell would look almost flat. The vertical exaggeration slider (default ×10) is always shown on screen so figures stay honest.
 
@@ -38,6 +38,7 @@ URL options
 
 * [media/compare.png](media/compare.png) two forecast days side by side
 * [media/closeup.png](media/closeup.png) a close view of one sea state
+* [media/phone.png](media/phone.png) the same view in a phone sized window
 * [media/demo.mp4](media/demo.mp4) short screen recording of scrubbing through the forecast
 
 ## Data and credits
