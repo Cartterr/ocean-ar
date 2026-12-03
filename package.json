@@ -1,0 +1,16 @@
+{
+  "name": "ocean-ar",
+  "version": "0.1.0",
+  "description": "Real time FFT ocean from open wave forecasts, rendered with WebGPU and placed in AR with WebXR",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "vite": "^8.4.1"
+  }
+}
