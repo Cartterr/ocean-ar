@@ -39,6 +39,7 @@ URL options
 ## Media for papers
 
 * [media/compare.png](media/compare.png) two forecast days side by side
+* [media/grid512.png](media/grid512.png) the 512 × 512 grid with the timing readout
 * [media/closeup.png](media/closeup.png) a close view of one sea state
 * [media/phone.png](media/phone.png) the same view in a phone sized window
 * [media/demo.mp4](media/demo.mp4) short screen recording of scrubbing through the forecast
